@@ -13,6 +13,22 @@ import (
 	"github.com/philipparndt/go-logger"
 )
 
+// pongWait is how long readLoop will wait for any data (a real message, a
+// "Hello" heartbeat, or a pong) before treating the connection as dead. The
+// UniFi controller sends "Hello" roughly every 5s, so a healthy connection
+// refreshes this deadline continuously; a silently-dead connection (e.g. a
+// half-open TCP after a NAT timeout or network blip) trips it within pongWait
+// instead of blocking ReadMessage indefinitely.
+const pongWait = 60 * time.Second
+
+// pingPeriod is how often pingLoop sends a WebSocket ping. Must be shorter than
+// pongWait so the pong refreshes the read deadline before it expires.
+const pingPeriod = 25 * time.Second
+
+// writeWait bounds a single ping write so it can't block forever on a dead
+// connection's full send buffer.
+const writeWait = 10 * time.Second
+
 // EventHandler handles events from a specific event type
 type EventHandler func(event EventPacket)
 
@@ -99,6 +115,13 @@ func (e *EventListener) connect() error {
 	e.conn = conn
 	logger.Info("Connected to UniFi Access WebSocket for real-time events")
 
+	// Arm the read deadline and keep it pushed forward whenever a pong
+	// arrives, so a connection that goes silent is detected within pongWait.
+	_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(pongWait))
+	})
+
 	go e.readLoop()
 	go e.pingLoop()
 
@@ -123,9 +146,14 @@ func (e *EventListener) readLoop() {
 			if err != nil {
 				if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
 					logger.Error("WebSocket read error", "err", err)
+				} else {
+					logger.Warn("WebSocket read stopped, reconnecting", "err", err)
 				}
 				return
 			}
+
+			// Healthy traffic refreshes the read deadline.
+			_ = e.conn.SetReadDeadline(time.Now().Add(pongWait))
 
 			e.handleMessage(message)
 		}
@@ -134,7 +162,7 @@ func (e *EventListener) readLoop() {
 
 // pingLoop sends periodic pings to keep the connection alive
 func (e *EventListener) pingLoop() {
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(pingPeriod)
 	defer ticker.Stop()
 
 	for {
@@ -143,8 +171,13 @@ func (e *EventListener) pingLoop() {
 			return
 		case <-ticker.C:
 			if e.conn != nil {
+				_ = e.conn.SetWriteDeadline(time.Now().Add(writeWait))
 				if err := e.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
-					logger.Debug("Ping failed", "err", err)
+					// Close so a readLoop blocked in ReadMessage unblocks
+					// immediately and schedules a reconnect, rather than
+					// waiting for the OS to eventually surface the error.
+					logger.Debug("Ping failed, closing connection", "err", err)
+					e.conn.Close()
 					return
 				}
 			}
