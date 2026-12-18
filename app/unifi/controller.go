@@ -135,7 +135,11 @@ func (c *Controller) GetDoorByName(name string) *Door {
 // UnlockDoor unlocks a door
 func (c *Controller) UnlockDoor(door *Door) error {
 	logger.Info("Unlocking door", "door", door.Name)
-	return c.client.Unlock(door.ID)
+	locationID := ""
+	if door.Device != nil && door.Device.Door != nil {
+		locationID = door.Device.Door.UniqueID
+	}
+	return c.client.UnlockDoor(door.ID, locationID)
 }
 
 // TriggerDoorbellRing triggers a doorbell ring via the remote_call API

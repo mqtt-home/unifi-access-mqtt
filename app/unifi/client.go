@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -326,6 +327,20 @@ func (c *Client) Unlock(deviceID string) error {
 	return nil
 }
 
+// UnlockDoor unlocks a door: by its hub device first, and — when the controller
+// answers 404 for that route — by the door's location. Controllers that no
+// longer serve `/device/{id}/unlock` for a hub ("The API was not found") still
+// unlock the door through `/location/{id}/unlock`. Any other failure is
+// returned as is, and without a location ID there is nothing to fall back to.
+func (c *Client) UnlockDoor(deviceID, locationID string) error {
+	err := c.Unlock(deviceID)
+	if err == nil || !isNotFound(err) || locationID == "" {
+		return err
+	}
+	logger.Warn("Device unlock route not found, unlocking by location", "device", deviceID, "location", locationID)
+	return c.UnlockLocation(locationID)
+}
+
 // UnlockLocation unlocks a door by location ID (for UGT devices)
 func (c *Client) UnlockLocation(locationID string) error {
 	url := c.getAccessAPIURL(fmt.Sprintf("/location/%s/unlock", locationID))
@@ -561,10 +576,27 @@ func (c *Client) doRequest(req *http.Request) ([]byte, error) {
 	}
 
 	if status < 200 || status >= 300 {
-		return nil, fmt.Errorf("request failed with status %d: %s", status, string(body))
+		return nil, &StatusError{Status: status, Body: string(body)}
 	}
 
 	return body, nil
+}
+
+// StatusError is a response with a non-2xx status, so callers can react to the
+// status code (e.g. fall back to another endpoint on a 404).
+type StatusError struct {
+	Status int
+	Body   string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("request failed with status %d: %s", e.Status, e.Body)
+}
+
+// isNotFound reports whether err is a 404 response.
+func isNotFound(err error) bool {
+	var statusErr *StatusError
+	return errors.As(err, &statusErr) && statusErr.Status == http.StatusNotFound
 }
 
 // cloneRequest creates a copy of req with a fresh, replayable body.
