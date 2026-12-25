@@ -8,11 +8,11 @@ require (
 	github.com/philipparndt/mqtt-gateway v1.11.0
 )
 
-require github.com/eclipse/paho.mqtt.golang v1.5.1
+require github.com/eclipse/paho.mqtt.golang v1.5.2
 
 require (
 	github.com/go-logr/logr v1.4.3 // indirect
-	golang.org/x/net v0.54.0 // indirect
+	golang.org/x/net v0.55.0 // indirect
 	golang.org/x/sync v0.20.0 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
 )
